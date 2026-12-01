@@ -52,13 +52,24 @@ class BuildPipelineOrchestrator(
         artifactsRootDir = File(context.applicationContext.filesDir, "artifacts")
     )
 
+    private fun normalizeWorkerBaseUrl(raw: String): Result<String> {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalStateException("Worker URL is empty."))
+        }
+        if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Worker URL must start with https:// or http://"))
+        }
+        return Result.success(trimmed)
+    }
+
     suspend fun checkWorkerHealth(settings: WorkerSettings): Result<String> = withContext(Dispatchers.IO) {
-        if (settings.workerBaseUrl.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Worker URL is empty."))
+        val baseUrl = normalizeWorkerBaseUrl(settings.workerBaseUrl).getOrElse {
+            return@withContext Result.failure(it)
         }
         try {
             val reqBuilder = Request.Builder()
-                .url("${settings.workerBaseUrl}/health")
+                .url("$baseUrl/health")
                 .get()
             if (settings.workerAuthToken.isNotBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer ${settings.workerAuthToken}")
@@ -188,26 +199,34 @@ class BuildPipelineOrchestrator(
         onStatusUpdate(BuildStatus.COMPILING, WorkerMode.LOCAL_WEB_BUNDLER, logBuffer.toString())
 
         val artifactsDir = File(artifactsRootDir, buildJob.id).apply { mkdirs() }
-        val webPreviewDir = File(artifactsDir, "web_root").apply { mkdirs() }
+        val webPreviewDir = File(artifactsDir, "web_root").apply {
+            deleteRecursively()
+            mkdirs()
+        }
         val safeName = buildJob.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "web_app" }
-        val zipFile = File(artifactsDir, "${safeName}_web_build.zip")
+        val zipFile = File(artifactsDir, "${safeName}_web_build.zip").apply { delete() }
+
+        val uniqueFiles = files.mapNotNull { file ->
+            PathSecurityValidator.validateRelativePath(file.path).getOrNull()?.let { safePath ->
+                safePath to file
+            }
+        }.toMap()
 
         // Write files cleanly into web_root and zip archive
-        val escapedProjectName = buildJob.projectName.replace("\\", "\\\\").replace("\"", "\\\"")
+        val escapedProjectName = escapeJsonString(buildJob.projectName)
         val manifestJson = """
             |{
-            |  "buildId": "${buildJob.id}",
-            |  "projectId": "${buildJob.projectId}",
+            |  "buildId": "${escapeJsonString(buildJob.id)}",
+            |  "projectId": "${escapeJsonString(buildJob.projectId)}",
             |  "projectName": "$escapedProjectName",
             |  "framework": "${buildJob.framework}",
             |  "target": "${buildJob.target}",
-            |  "fileCount": ${files.size}
+            |  "fileCount": ${uniqueFiles.size}
             |}
         """.trimMargin()
 
         ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-            for (file in files) {
-                val safeRelPath = PathSecurityValidator.validateRelativePath(file.path).getOrThrow()
+            for ((safeRelPath, file) in uniqueFiles) {
                 val outPreviewFile = File(webPreviewDir, safeRelPath)
                 outPreviewFile.parentFile?.mkdirs()
                 outPreviewFile.writeText(file.content)
@@ -279,6 +298,16 @@ class BuildPipelineOrchestrator(
         logBuffer: StringBuilder,
         onStatusUpdate: suspend (BuildStatus, WorkerMode, String) -> Unit
     ): BuildOutcome {
+        val baseUrl = normalizeWorkerBaseUrl(workerSettings.workerBaseUrl).getOrElse { err ->
+            logBuffer.appendLine("[FAILED] Invalid worker URL: ${err.message}")
+            return BuildOutcome(
+                finalStatus = BuildStatus.FAILED,
+                workerMode = WorkerMode.REMOTE_WORKER,
+                logs = logBuffer.toString(),
+                errorSummary = err.message ?: "Invalid worker URL"
+            )
+        }
+
         val filesArray = JSONArray()
         for (file in files) {
             filesArray.put(
@@ -301,7 +330,7 @@ class BuildPipelineOrchestrator(
         }.toString()
 
         val createReq = Request.Builder()
-            .url("${workerSettings.workerBaseUrl}/api/v1/builds")
+            .url("$baseUrl/api/v1/builds")
             .post(payload.toRequestBody("application/json".toMediaType()))
             .apply {
                 if (workerSettings.workerAuthToken.isNotBlank()) {
@@ -310,14 +339,14 @@ class BuildPipelineOrchestrator(
             }
             .build()
 
-        logBuffer.appendLine("[PREPARING] Dispatching build to remote worker ${workerSettings.workerBaseUrl}...")
+        logBuffer.appendLine("[PREPARING] Dispatching build to remote worker $baseUrl...")
         onStatusUpdate(BuildStatus.PREPARING, WorkerMode.REMOTE_WORKER, logBuffer.toString())
 
         val remoteJobId: String
         httpClient.newCall(createReq).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                logBuffer.appendLine("[FAILED] Worker rejected build submission (HTTP ${resp.code}): $bodyStr")
+                logBuffer.appendLine("[FAILED] Worker rejected build submission (HTTP ${resp.code}): ${bodyStr.take(500)}")
                 return BuildOutcome(
                     finalStatus = BuildStatus.FAILED,
                     workerMode = WorkerMode.REMOTE_WORKER,
@@ -325,8 +354,18 @@ class BuildPipelineOrchestrator(
                     errorSummary = "Worker returned HTTP ${resp.code}"
                 )
             }
-            val json = JSONObject(bodyStr)
-            remoteJobId = json.optString("job_id", buildJob.id)
+            val json = try {
+                JSONObject(bodyStr)
+            } catch (e: Exception) {
+                logBuffer.appendLine("[FAILED] Worker returned non-JSON response on build submission.")
+                return BuildOutcome(
+                    finalStatus = BuildStatus.FAILED,
+                    workerMode = WorkerMode.REMOTE_WORKER,
+                    logs = logBuffer.toString(),
+                    errorSummary = "Invalid JSON response from worker"
+                )
+            }
+            remoteJobId = json.optString("job_id", buildJob.id).ifBlank { buildJob.id }
         }
 
         // Poll real worker status until terminal state
@@ -336,7 +375,7 @@ class BuildPipelineOrchestrator(
             delay(2000L)
 
             val pollReq = Request.Builder()
-                .url("${workerSettings.workerBaseUrl}/api/v1/builds/$remoteJobId")
+                .url("$baseUrl/api/v1/builds/$remoteJobId")
                 .get()
                 .apply {
                     if (workerSettings.workerAuthToken.isNotBlank()) {
@@ -356,7 +395,17 @@ class BuildPipelineOrchestrator(
                         errorSummary = "Worker polling failed with HTTP ${resp.code}"
                     )
                 }
-                val statusJson = JSONObject(bodyStr)
+                val statusJson = try {
+                    JSONObject(bodyStr)
+                } catch (e: Exception) {
+                    logBuffer.appendLine("[FAILED] Worker returned non-JSON response during polling.")
+                    return BuildOutcome(
+                        finalStatus = BuildStatus.FAILED,
+                        workerMode = WorkerMode.REMOTE_WORKER,
+                        logs = logBuffer.toString(),
+                        errorSummary = "Invalid JSON response during build poll"
+                    )
+                }
                 val status = BuildStatus.fromRaw(statusJson.optString("status"))
                 val workerLogs = statusJson.optString("logs", "")
                 val mergedLogs = if (workerLogs.isNotBlank()) workerLogs else logBuffer.toString()
@@ -365,12 +414,17 @@ class BuildPipelineOrchestrator(
                     onStatusUpdate(status, WorkerMode.REMOTE_WORKER, mergedLogs)
                 } else {
                     if (status == BuildStatus.COMPLETED) {
-                        val downloadUrl = statusJson.optString("artifact_download_url", "")
-                        val artifactName = statusJson.optString("artifact_name", "${buildJob.projectName}.${buildJob.targetType.extension}")
+                        val rawDownloadUrl = statusJson.optString("artifact_download_url", "").trim()
+                        val rawArtifactName = statusJson.optString("artifact_name", "${buildJob.projectName}.${buildJob.targetType.extension}")
+                        val safeArtifactName = PathSecurityValidator.validateRelativePath(rawArtifactName)
+                            .getOrNull()
+                            ?.substringAfterLast('/')
+                            ?.ifBlank { "${buildJob.id}.${buildJob.targetType.extension}" }
+                            ?: "${buildJob.id}.${buildJob.targetType.extension}"
                         val expectedSha = statusJson.optString("artifact_sha256", "")
                         val sizeBytes = statusJson.optLong("artifact_size_bytes", 0L)
 
-                        if (downloadUrl.isBlank()) {
+                        if (rawDownloadUrl.isBlank()) {
                             return BuildOutcome(
                                 finalStatus = BuildStatus.FAILED,
                                 workerMode = WorkerMode.REMOTE_WORKER,
@@ -379,9 +433,16 @@ class BuildPipelineOrchestrator(
                             )
                         }
 
+                        val downloadUrl = when {
+                            rawDownloadUrl.startsWith("https://", ignoreCase = true) ||
+                                rawDownloadUrl.startsWith("http://", ignoreCase = true) -> rawDownloadUrl
+                            rawDownloadUrl.startsWith("/") -> "$baseUrl$rawDownloadUrl"
+                            else -> "$baseUrl/$rawDownloadUrl"
+                        }
+
                         // Download & validate artifact locally
                         val artifactsDir = File(artifactsRootDir, buildJob.id).apply { mkdirs() }
-                        val localArtifact = File(artifactsDir, artifactName)
+                        val localArtifact = File(artifactsDir, safeArtifactName)
                         val dlReq = Request.Builder()
                             .url(downloadUrl)
                             .get()
@@ -396,6 +457,14 @@ class BuildPipelineOrchestrator(
                                 throw IllegalStateException("Failed to download artifact (HTTP ${dlResp.code})")
                             }
                             dlResp.body?.bytes() ?: throw IllegalStateException("Empty artifact payload")
+                        }
+                        if (downloadedBytes.isEmpty()) {
+                            return BuildOutcome(
+                                finalStatus = BuildStatus.FAILED,
+                                workerMode = WorkerMode.REMOTE_WORKER,
+                                logs = "$mergedLogs\n[FAILED] Downloaded artifact is empty (0 bytes).",
+                                errorSummary = "Empty artifact payload from worker"
+                            )
                         }
                         localArtifact.writeBytes(downloadedBytes)
                         val actualSha = PathSecurityValidator.sha256Hex(downloadedBytes)
@@ -413,7 +482,7 @@ class BuildPipelineOrchestrator(
                             finalStatus = BuildStatus.COMPLETED,
                             workerMode = WorkerMode.REMOTE_WORKER,
                             logs = mergedLogs,
-                            artifactName = artifactName,
+                            artifactName = safeArtifactName,
                             artifactLocalPath = localArtifact.absolutePath,
                             artifactDownloadUrl = downloadUrl,
                             artifactSha256 = actualSha,
@@ -438,5 +507,20 @@ class BuildPipelineOrchestrator(
             logs = logBuffer.toString(),
             errorSummary = "Remote build timed out"
         )
+    }
+
+    private fun escapeJsonString(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch.code < 0x20) sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 }

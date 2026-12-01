@@ -32,12 +32,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.StudioOutline
 import java.io.File
+import java.util.Locale
 
 @Composable
 fun ArtifactsScreen(
@@ -237,9 +240,26 @@ private fun WebPreviewDialog(
     job: BuildJob,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val indexFile = remember(job.artifactLocalPath) {
         val parent = File(job.artifactLocalPath).parentFile
         File(parent, "web_root/index.html")
+    }
+    val webView = remember(job.id) {
+        WebView(context).apply {
+            setBackgroundColor(android.graphics.Color.parseColor("#0B0F17"))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            webViewClient = WebViewClient()
+        }
+    }
+    DisposableEffect(webView) {
+        onDispose {
+            webView.stopLoading()
+            webView.destroy()
+        }
     }
     Dialog(
         onDismissRequest = onDismiss,
@@ -270,12 +290,8 @@ private fun WebPreviewDialog(
                 }
                 if (indexFile.exists()) {
                     AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowFileAccess = true
-                                webViewClient = WebViewClient()
+                        factory = {
+                            webView.apply {
                                 loadUrl("file://${indexFile.absolutePath}")
                             }
                         },
@@ -298,6 +314,6 @@ private fun formatBytes(bytes: Long): String {
     return when {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
-        else -> String.format("%.2f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 }

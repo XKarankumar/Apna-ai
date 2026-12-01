@@ -168,10 +168,18 @@ fun PlanAndSettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val trimmedUrl = workerUrl.trim()
+                    val urlError = trimmedUrl.isNotEmpty() &&
+                        !trimmedUrl.startsWith("https://", ignoreCase = true) &&
+                        !trimmedUrl.startsWith("http://", ignoreCase = true)
                     OutlinedTextField(
                         value = workerUrl,
                         onValueChange = { workerUrl = it },
                         label = { Text("Worker Base URL (e.g., https://builder.yourdomain.com)") },
+                        isError = urlError,
+                        supportingText = if (urlError) {
+                            { Text("URL must start with https:// or http://") }
+                        } else null,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -196,13 +204,15 @@ fun PlanAndSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = { onSaveWorkerSettings(workerUrl, workerToken) },
+                            onClick = { onSaveWorkerSettings(trimmedUrl, workerToken.trim()) },
+                            enabled = !urlError,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                         ) { Text("Save Worker") }
                         OutlinedButton(
                             onClick = onTestWorkerConnection,
+                            enabled = trimmedUrl.isNotEmpty() && !urlError,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -215,6 +225,15 @@ fun PlanAndSettingsScreen(
         // Admin Configurable Quotas
         if (isAdmin) {
             item {
+                val apkVal = freeApk.toLongOrNull()
+                val aabVal = freeAab.toLongOrNull()
+                val webVal = freeWeb.toLongOrNull()
+                val aiVal = freeAi.toLongOrNull()
+                val validQuotas = apkVal != null && apkVal >= 1L &&
+                    aabVal != null && aabVal >= 1L &&
+                    webVal != null && webVal >= 1L &&
+                    aiVal != null && aiVal >= 1L
+
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = MaterialTheme.shapes.large,
@@ -227,7 +246,7 @@ fun PlanAndSettingsScreen(
                             Text("Admin Quota Engine", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Update Free monthly quotas live in Firestore without redeploying the app.",
+                            text = "Update Free monthly quotas live in Firestore without redeploying the app (minimum 1).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -236,6 +255,7 @@ fun PlanAndSettingsScreen(
                                 value = freeApk,
                                 onValueChange = { freeApk = it.filter(Char::isDigit) },
                                 label = { Text("Free APK") },
+                                isError = apkVal == null || apkVal < 1L,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -243,6 +263,7 @@ fun PlanAndSettingsScreen(
                                 value = freeAab,
                                 onValueChange = { freeAab = it.filter(Char::isDigit) },
                                 label = { Text("Free AAB") },
+                                isError = aabVal == null || aabVal < 1L,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -252,6 +273,7 @@ fun PlanAndSettingsScreen(
                                 value = freeWeb,
                                 onValueChange = { freeWeb = it.filter(Char::isDigit) },
                                 label = { Text("Free Web") },
+                                isError = webVal == null || webVal < 1L,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -259,21 +281,29 @@ fun PlanAndSettingsScreen(
                                 value = freeAi,
                                 onValueChange = { freeAi = it.filter(Char::isDigit) },
                                 label = { Text("Free AI") },
+                                isError = aiVal == null || aiVal < 1L,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
                         }
                         Button(
                             onClick = {
-                                onSaveAdminConfig(
-                                    planConfig.copy(
-                                        freeApkQuota = freeApk.toLongOrNull() ?: planConfig.freeApkQuota,
-                                        freeAabQuota = freeAab.toLongOrNull() ?: planConfig.freeAabQuota,
-                                        freeWebQuota = freeWeb.toLongOrNull() ?: planConfig.freeWebQuota,
-                                        freeAiQuota = freeAi.toLongOrNull() ?: planConfig.freeAiQuota
+                                if (apkVal != null && apkVal >= 1L &&
+                                    aabVal != null && aabVal >= 1L &&
+                                    webVal != null && webVal >= 1L &&
+                                    aiVal != null && aiVal >= 1L
+                                ) {
+                                    onSaveAdminConfig(
+                                        planConfig.copy(
+                                            freeApkQuota = apkVal,
+                                            freeAabQuota = aabVal,
+                                            freeWebQuota = webVal,
+                                            freeAiQuota = aiVal
+                                        )
                                     )
-                                )
+                                }
                             },
+                            enabled = validQuotas,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)

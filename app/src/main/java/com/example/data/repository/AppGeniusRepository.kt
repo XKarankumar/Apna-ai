@@ -303,6 +303,10 @@ class AppGeniusRepository(
                 PathSecurityValidator.validateRelativePath(file.path).getOrNull()?.let { safePath ->
                     file.copy(path = safePath)
                 }
+            }.associateBy { it.path }.values.take(100)
+
+            if (incrementAiQuota) {
+                ensureUserAccount(uid).getOrThrow()
             }
 
             val projectPayload = mapOf(
@@ -318,33 +322,38 @@ class AppGeniusRepository(
             )
             projectRef.set(projectPayload).await()
 
-            val batch = db.batch()
-            for (file in safeFiles) {
-                val fileRef = projectRef.collection("files").document()
-                batch.set(
-                    fileRef,
-                    mapOf(
-                        "userId" to uid,
-                        "projectId" to projectId,
-                        "path" to file.path,
-                        "language" to file.language.take(40).ifEmpty { "text" },
-                        "content" to file.content.take(200_000),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+            try {
+                val batch = db.batch()
+                for (file in safeFiles) {
+                    val fileRef = projectRef.collection("files").document()
+                    batch.set(
+                        fileRef,
+                        mapOf(
+                            "userId" to uid,
+                            "projectId" to projectId,
+                            "path" to file.path,
+                            "language" to file.language.take(40).ifEmpty { "text" },
+                            "content" to file.content.take(200_000),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-            }
-            if (incrementAiQuota) {
-                val userRef = db.collection("users").document(uid)
-                batch.update(
-                    userRef,
-                    mapOf(
-                        "aiRequestsUsed" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                }
+                if (incrementAiQuota) {
+                    val userRef = db.collection("users").document(uid)
+                    batch.update(
+                        userRef,
+                        mapOf(
+                            "aiRequestsUsed" to FieldValue.increment(1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                }
+                batch.commit().await()
+            } catch (e: Exception) {
+                runCatching { projectRef.delete().await() }
+                throw e
             }
-            batch.commit().await()
             logAudit(uid, "PROJECT_CREATED", "Created '${name.take(40)}' (${framework.name}, ${safeFiles.size} files)")
             Result.success(projectId)
         } catch (e: CancellationException) {
@@ -371,6 +380,10 @@ class AppGeniusRepository(
                 .collection("files")
 
             if (fileId.isNullOrBlank()) {
+                val duplicate = filesCol.whereEqualTo("path", safePath).limit(1).get().await()
+                if (!duplicate.isEmpty) {
+                    throw IllegalStateException("A file named '$safePath' already exists in this project.")
+                }
                 val newRef = filesCol.document()
                 path = newRef.path
                 newRef.set(
@@ -404,6 +417,10 @@ class AppGeniusRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                db.collection("users").document(uid)
+                    .collection("projects").document(projectId)
+                    .update("updatedAt", FieldValue.serverTimestamp())
+                    .await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -474,11 +491,15 @@ class AppGeniusRepository(
                 .collection("projects").document(projectId)
                 .collection("checkpoints").document()
             path = cpRef.path
+            var remainingBudget = 650_000
             val snapshots = files.take(50).map { f ->
+                val allowedForFile = remainingBudget.coerceIn(0, 20_000)
+                val boundedContent = f.content.take(allowedForFile)
+                remainingBudget = (remainingBudget - boundedContent.length).coerceAtLeast(0)
                 mapOf(
                     "path" to f.path,
-                    "language" to f.language,
-                    "content" to f.content.take(20_000)
+                    "language" to f.language.take(40).ifEmpty { "text" },
+                    "content" to boundedContent
                 )
             }
             cpRef.set(
@@ -510,9 +531,16 @@ class AppGeniusRepository(
         return try {
             val uid = requireUserId()
             path = "users/$uid/projects/$projectId"
+            val dedupedPatches = patches.mapNotNull { (rawPath, content) ->
+                PathSecurityValidator.validateRelativePath(rawPath).getOrNull()?.let { it to content }
+            }.toMap()
+            require(dedupedPatches.isNotEmpty()) { "No valid file patches to apply." }
+
+            ensureUserAccount(uid).getOrThrow()
+
             createCheckpoint(
                 projectId = projectId,
-                label = "Pre-AI Repair: ${diagnosisSummary.take(60)}",
+                label = "Pre-AI Repair: ${diagnosisSummary.ifBlank { "Patch" }.take(60)}",
                 reason = CheckpointReason.PRE_AI_REPAIR,
                 files = currentFiles
             ).getOrThrow()
@@ -521,8 +549,7 @@ class AppGeniusRepository(
             val filesCol = projectRef.collection("files")
             val byPath = currentFiles.associateBy { it.path }
 
-            for ((patchPath, updatedContent) in patches) {
-                val safePath = PathSecurityValidator.validateRelativePath(patchPath).getOrThrow()
+            for ((safePath, updatedContent) in dedupedPatches) {
                 val existing = byPath[safePath]
                 if (existing != null) {
                     filesCol.document(existing.id).update(
@@ -532,7 +559,7 @@ class AppGeniusRepository(
                         )
                     ).await()
                 } else {
-                    val lang = safePath.substringAfterLast('.', "text").lowercase()
+                    val lang = inferLanguageFromPath(safePath)
                     filesCol.document().set(
                         mapOf(
                             "userId" to uid,
@@ -564,7 +591,7 @@ class AppGeniusRepository(
                 )
             )
             batch.commit().await()
-            logAudit(uid, "AI_PATCH_APPLIED", "Applied ${patches.size} AI patch(es) to project $projectId")
+            logAudit(uid, "AI_PATCH_APPLIED", "Applied ${dedupedPatches.size} AI patch(es) to project $projectId")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -585,12 +612,17 @@ class AppGeniusRepository(
             val projectRef = db.collection("users").document(uid).collection("projects").document(projectId)
             path = projectRef.path
             val filesCol = projectRef.collection("files")
+            val validRestores = checkpoint.files.mapNotNull { snap ->
+                PathSecurityValidator.validateRelativePath(snap.path).getOrNull()?.let { safePath ->
+                    snap to safePath
+                }
+            }.distinctBy { it.second }
+
             val batch = db.batch()
             currentFiles.forEach { f ->
                 batch.delete(filesCol.document(f.id))
             }
-            checkpoint.files.forEach { snap ->
-                val safePath = PathSecurityValidator.validateRelativePath(snap.path).getOrNull() ?: return@forEach
+            validRestores.forEach { (snap, safePath) ->
                 batch.set(
                     filesCol.document(),
                     mapOf(
@@ -607,7 +639,7 @@ class AppGeniusRepository(
             batch.update(
                 projectRef,
                 mapOf(
-                    "fileCount" to checkpoint.files.size.toLong(),
+                    "fileCount" to validRestores.size.toLong(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -637,10 +669,20 @@ class AppGeniusRepository(
             val configRef = db.collection("plan_configs").document("default")
             val projectRef = db.collection("users").document(uid).collection("projects").document(project.id)
 
+            ensureUserAccount(uid).getOrThrow()
+            val currentMonth = currentBillingMonth()
+
             // Check quota atomically in transaction before queuing (does NOT deduct yet!)
             db.runTransaction { tx ->
                 val userSnap = tx.get(userRef)
                 val cfgSnap = tx.get(configRef)
+                val projectSnap = tx.get(projectRef)
+                if (!userSnap.exists()) {
+                    throw IllegalStateException("User profile is not initialized yet. Please retry.")
+                }
+                if (!projectSnap.exists()) {
+                    throw IllegalStateException("Project no longer exists.")
+                }
                 val config = if (cfgSnap.exists()) {
                     cfgSnap.toObject(PlanConfig::class.java) ?: PlanConfig()
                 } else {
@@ -652,7 +694,8 @@ class AppGeniusRepository(
                     BuildTarget.AAB -> "aabBuildsUsed"
                     BuildTarget.WEB -> "webBuildsUsed"
                 }
-                val used = (userSnap.getLong(usedField) ?: 0L)
+                val docMonth = userSnap.getString("billingMonth").orEmpty()
+                val used = if (docMonth == currentMonth) (userSnap.getLong(usedField) ?: 0L) else 0L
                 val limit = when (plan) {
                     PlanTier.FREE -> when (target) {
                         BuildTarget.APK -> config.freeApkQuota
@@ -676,7 +719,7 @@ class AppGeniusRepository(
                     mapOf(
                         "userId" to uid,
                         "projectId" to project.id,
-                        "projectName" to project.name,
+                        "projectName" to project.name.take(80).ifEmpty { "Untitled App" },
                         "framework" to project.framework,
                         "target" to target.name,
                         "status" to BuildStatus.QUEUED.name,
@@ -778,17 +821,29 @@ class AppGeniusRepository(
 
             db.runTransaction { tx ->
                 val buildSnap = tx.get(buildRef)
+                val projectSnap = tx.get(projectRef)
                 val userSnap = tx.get(userRef)
+                if (!buildSnap.exists()) {
+                    return@runTransaction
+                }
                 val alreadyDeducted = buildSnap.getBoolean("quotaDeducted") ?: false
                 val existingStatus = BuildStatus.fromRaw(buildSnap.getString("status"))
                 if (existingStatus.isTerminal) {
                     return@runTransaction
                 }
 
+                val existingLogs = buildSnap.getString("logs").orEmpty()
+                val resolvedLogs = if (outcome.finalStatus == BuildStatus.CANCELLED && existingLogs.length > outcome.logs.length) {
+                    val cancelNote = "[CANCELLED] Build cancelled by user. Quota not deducted."
+                    if (existingLogs.contains(cancelNote)) existingLogs else "${existingLogs.trimEnd()}\n$cancelNote"
+                } else {
+                    outcome.logs
+                }
+
                 val buildUpdates = mutableMapOf<String, Any>(
                     "status" to outcome.finalStatus.name,
                     "workerMode" to outcome.workerMode.name,
-                    "logs" to outcome.logs.take(100_000),
+                    "logs" to resolvedLogs.take(100_000),
                     "artifactSizeBytes" to outcome.artifactSizeBytes.coerceAtLeast(0L),
                     "quotaDeducted" to (deductQuota || alreadyDeducted),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -810,15 +865,17 @@ class AppGeniusRepository(
                 }
 
                 tx.update(buildRef, buildUpdates)
-                tx.update(
-                    projectRef,
-                    mapOf(
-                        "lastBuildStatus" to outcome.finalStatus.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                if (projectSnap.exists()) {
+                    tx.update(
+                        projectRef,
+                        mapOf(
+                            "lastBuildStatus" to outcome.finalStatus.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                }
 
-                if (deductQuota && !alreadyDeducted) {
+                if (deductQuota && !alreadyDeducted && userSnap.exists()) {
                     val usedField = when (buildJob.targetType) {
                         BuildTarget.APK -> "apkBuildsUsed"
                         BuildTarget.AAB -> "aabBuildsUsed"
@@ -878,6 +935,23 @@ class AppGeniusRepository(
             throw e
         } catch (_: Exception) {
             // Best-effort audit write; primary operation already succeeded
+        }
+    }
+
+    private fun inferLanguageFromPath(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "html"
+            "css" -> "css"
+            "js", "mjs", "jsx" -> "javascript"
+            "ts", "tsx" -> "typescript"
+            "kt", "kts" -> "kotlin"
+            "java" -> "java"
+            "dart" -> "dart"
+            "xml" -> "xml"
+            "json" -> "json"
+            "yaml", "yml" -> "yaml"
+            "md" -> "markdown"
+            else -> "text"
         }
     }
 

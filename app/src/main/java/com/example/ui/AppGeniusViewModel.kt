@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -83,6 +84,8 @@ class AppGeniusViewModel(
     val workerHealthState: StateFlow<String?> = _workerHealthState.asStateFlow()
 
     private val activeBuildJobs = mutableMapOf<String, Job>()
+    private val queuingBuilds = mutableSetOf<String>()
+    private var isCreatingStarter = false
 
     val isAdminUser: Boolean = userEmail.equals("amkarankumar46@gmail.com", ignoreCase = true)
 
@@ -217,6 +220,7 @@ class AppGeniusViewModel(
         preferredFramework: ProjectFramework?,
         onCreated: (String) -> Unit
     ) {
+        if (_aiGenerationState.value is AiActionState.Loading) return
         if (prompt.isBlank()) {
             _aiGenerationState.value = AiActionState.Error("Describe the app you want to build.")
             return
@@ -265,34 +269,53 @@ class AppGeniusViewModel(
         framework: ProjectFramework,
         onCreated: (String) -> Unit
     ) {
+        if (isCreatingStarter) return
+        isCreatingStarter = true
         viewModelScope.launch {
-            val starterFiles = buildStarterFiles(name.ifBlank { "Starter App" }, framework)
-            val result = repository.createProjectWithFiles(
-                name = name.trim().ifBlank { "Starter ${framework.shortBadge} App" },
-                description = "Starter ${framework.displayName} workspace ready for editing and building.",
-                prompt = "Starter template (${framework.displayName})",
-                framework = framework,
-                files = starterFiles,
-                incrementAiQuota = false
-            )
-            result.fold(
-                onSuccess = { projectId ->
-                    _selectedProjectId.value = projectId
-                    _statusBanner.value = "Created starter project"
-                    onCreated(projectId)
-                },
-                onFailure = { err ->
-                    _statusBanner.value = err.localizedMessage ?: "Failed to create starter project"
-                }
-            )
+            try {
+                val starterFiles = buildStarterFiles(name.ifBlank { "Starter App" }, framework)
+                val result = repository.createProjectWithFiles(
+                    name = name.trim().ifBlank { "Starter ${framework.shortBadge} App" },
+                    description = "Starter ${framework.displayName} workspace ready for editing and building.",
+                    prompt = "Starter template (${framework.displayName})",
+                    framework = framework,
+                    files = starterFiles,
+                    incrementAiQuota = false
+                )
+                result.fold(
+                    onSuccess = { projectId ->
+                        _selectedProjectId.value = projectId
+                        _statusBanner.value = "Created starter project"
+                        onCreated(projectId)
+                    },
+                    onFailure = { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to create starter project"
+                    }
+                )
+            } finally {
+                isCreatingStarter = false
+            }
         }
     }
 
-    fun saveFile(projectId: String, fileId: String?, path: String, language: String, content: String) {
+    fun saveFile(
+        projectId: String,
+        fileId: String?,
+        path: String,
+        language: String,
+        content: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
         viewModelScope.launch {
             repository.saveProjectFile(projectId, fileId, path, language, content)
-                .onSuccess { _statusBanner.value = "Saved $path" }
-                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Save failed" }
+                .onSuccess {
+                    _statusBanner.value = "Saved $path"
+                    onResult(true)
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Save failed"
+                    onResult(false)
+                }
         }
     }
 
@@ -345,6 +368,7 @@ class AppGeniusViewModel(
         buildLogs: String,
         question: String
     ) {
+        if (_aiRepairState.value is AiActionState.Loading) return
         val quota = quotaSummary.value
         if (quota.aiRemaining <= 0L) {
             _aiRepairState.value = AiActionState.Error(
@@ -377,6 +401,7 @@ class AppGeniusViewModel(
         currentFiles: List<ProjectFile>,
         diagnosisResult: AiDiagnosisResult
     ) {
+        if (_aiRepairState.value is AiActionState.Loading) return
         viewModelScope.launch {
             _aiRepairState.value = AiActionState.Loading
             val patchPairs = diagnosisResult.patches.map { it.path to it.updatedContent }
@@ -399,6 +424,9 @@ class AppGeniusViewModel(
     }
 
     fun triggerBuild(project: AppProject, target: BuildTarget, files: List<ProjectFile>) {
+        val queueKey = "${project.id}:${target.name}"
+        if (!queuingBuilds.add(queueKey)) return
+
         val currentWorkerSettings = workerSettings.value
         val mode = if (currentWorkerSettings.workerBaseUrl.isNotBlank()) {
             WorkerMode.REMOTE_WORKER
@@ -407,7 +435,11 @@ class AppGeniusViewModel(
         }
 
         viewModelScope.launch {
-            val createResult = repository.createBuildJobWithQuotaCheck(project, target, mode)
+            val createResult = try {
+                repository.createBuildJobWithQuotaCheck(project, target, mode)
+            } finally {
+                queuingBuilds.remove(queueKey)
+            }
             createResult.fold(
                 onSuccess = { job ->
                     _statusBanner.value = "Started ${target.label} build"
@@ -443,6 +475,7 @@ class AppGeniusViewModel(
                                     errorSummary = "Cancelled by user"
                                 )
                             )
+                            _statusBanner.value = "Build cancelled (quota preserved)"
                         } finally {
                             activeBuildJobs.remove(job.id)
                         }
@@ -457,18 +490,23 @@ class AppGeniusViewModel(
     }
 
     fun cancelBuild(job: BuildJob) {
-        activeBuildJobs[job.id]?.cancel()
-        viewModelScope.launch {
-            repository.finalizeBuildOutcome(
-                job,
-                BuildOutcome(
-                    finalStatus = BuildStatus.CANCELLED,
-                    workerMode = job.workerModeType,
-                    logs = "${job.logs}\n[CANCELLED] Build cancelled by user. Quota not deducted.",
-                    errorSummary = "Cancelled by user"
+        val running = activeBuildJobs[job.id]
+        if (running != null && running.isActive) {
+            running.cancel()
+            _statusBanner.value = "Cancelling build (quota preserved)..."
+        } else {
+            viewModelScope.launch {
+                repository.finalizeBuildOutcome(
+                    job,
+                    BuildOutcome(
+                        finalStatus = BuildStatus.CANCELLED,
+                        workerMode = job.workerModeType,
+                        logs = "${job.logs}\n[CANCELLED] Build cancelled by user. Quota not deducted.",
+                        errorSummary = "Cancelled by user"
+                    )
                 )
-            )
-            _statusBanner.value = "Build cancelled (quota preserved)"
+                _statusBanner.value = "Build cancelled (quota preserved)"
+            }
         }
     }
 
@@ -499,26 +537,37 @@ class AppGeniusViewModel(
 
     fun shareArtifact(context: Context, job: BuildJob) {
         val path = job.artifactLocalPath
-        if (path.isBlank() || !File(path).exists()) {
-            _statusBanner.value = "Artifact file not found on device."
-            return
-        }
-        try {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                File(path)
-            )
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = if (job.targetType == BuildTarget.WEB) "application/zip" else "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "${job.projectName} (${job.targetType.label})")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (path.isNotBlank() && File(path).exists()) {
+            try {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(path)
+                )
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = if (job.targetType == BuildTarget.WEB) "application/zip" else "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "${job.projectName} (${job.targetType.label})")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Export ${job.artifactName}"))
+                return
+            } catch (e: Exception) {
+                _statusBanner.value = "Could not export artifact: ${e.localizedMessage}"
+                return
             }
-            context.startActivity(Intent.createChooser(sendIntent, "Export ${job.artifactName}"))
-        } catch (e: Exception) {
-            _statusBanner.value = "Could not export artifact: ${e.localizedMessage}"
         }
+        if (job.artifactDownloadUrl.isNotBlank()) {
+            try {
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(job.artifactDownloadUrl))
+                context.startActivity(viewIntent)
+                return
+            } catch (e: Exception) {
+                _statusBanner.value = "Could not open download URL: ${e.localizedMessage}"
+                return
+            }
+        }
+        _statusBanner.value = "Artifact file not found on device."
     }
 
     private fun unwrapFirestoreError(error: Throwable): FirebaseFirestoreException? =

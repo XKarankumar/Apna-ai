@@ -259,40 +259,42 @@ private fun AuthenticatedStudioShell(
                         .fillMaxSize()
 
                     if (activeProject != null && currentTab == StudioTab.PROJECTS) {
-                        WorkspaceScreen(
-                            project = activeProject,
-                            filesState = selectedFilesState,
-                            checkpoints = selectedCheckpoints,
-                            quotaSummary = quotaSummary,
-                            aiRepairState = aiRepairState,
-                            latestBuildLogs = latestBuildLogsForSelected,
-                            onBack = { viewModel.selectProject(null) },
-                            onSaveFile = { fileId, path, lang, content ->
-                                viewModel.saveFile(activeProject.id, fileId, path, lang, content)
-                            },
-                            onDeleteFile = { fileId, path ->
-                                viewModel.deleteFile(activeProject.id, fileId, path)
-                            },
-                            onCreateCheckpoint = { label, files ->
-                                viewModel.createManualCheckpoint(activeProject.id, label, files)
-                            },
-                            onRollbackCheckpoint = { cp, files ->
-                                viewModel.rollbackCheckpoint(activeProject.id, cp, files)
-                            },
-                            onDiagnoseWithAi = { files, logs, question ->
-                                viewModel.runAiErrorDiagnosis(activeProject, files, logs, question)
-                            },
-                            onApplyAiPatches = { files, diagnosis ->
-                                viewModel.applyAiPatches(activeProject.id, files, diagnosis)
-                            },
-                            onResetAiRepair = { viewModel.resetAiRepairState() },
-                            onTriggerBuild = { target, files ->
-                                viewModel.triggerBuild(activeProject, target, files)
-                                viewModel.selectProject(null)
-                                currentTab = StudioTab.BUILDS
-                            },
-                            modifier = contentModifier
-                        )
+                        key(activeProject.id) {
+                            WorkspaceScreen(
+                                project = activeProject,
+                                filesState = selectedFilesState,
+                                checkpoints = selectedCheckpoints,
+                                quotaSummary = quotaSummary,
+                                aiRepairState = aiRepairState,
+                                latestBuildLogs = latestBuildLogsForSelected,
+                                onBack = { viewModel.selectProject(null) },
+                                onSaveFile = { fileId, path, lang, content, onResult ->
+                                    viewModel.saveFile(activeProject.id, fileId, path, lang, content, onResult)
+                                },
+                                onDeleteFile = { fileId, path ->
+                                    viewModel.deleteFile(activeProject.id, fileId, path)
+                                },
+                                onCreateCheckpoint = { label, files ->
+                                    viewModel.createManualCheckpoint(activeProject.id, label, files)
+                                },
+                                onRollbackCheckpoint = { cp, files ->
+                                    viewModel.rollbackCheckpoint(activeProject.id, cp, files)
+                                },
+                                onDiagnoseWithAi = { files, logs, question ->
+                                    viewModel.runAiErrorDiagnosis(activeProject, files, logs, question)
+                                },
+                                onApplyAiPatches = { files, diagnosis ->
+                                    viewModel.applyAiPatches(activeProject.id, files, diagnosis)
+                                },
+                                onResetAiRepair = { viewModel.resetAiRepairState() },
+                                onTriggerBuild = { target, files ->
+                                    viewModel.triggerBuild(activeProject, target, files)
+                                    viewModel.selectProject(null)
+                                    currentTab = StudioTab.BUILDS
+                                },
+                                modifier = contentModifier
+                            )
+                        }
                     } else {
                         when (currentTab) {
                             StudioTab.PROJECTS -> DashboardScreen(
@@ -312,16 +314,22 @@ private fun AuthenticatedStudioShell(
                                 modifier = contentModifier
                             )
 
-                            StudioTab.BUILDS -> BuildsScreen(
-                                buildsState = buildsState,
-                                onCancelBuild = { job -> viewModel.cancelBuild(job) },
-                                onOpenProjectForFix = { projectId ->
-                                    viewModel.selectProject(projectId)
-                                    currentTab = StudioTab.PROJECTS
-                                },
-                                onViewArtifacts = { currentTab = StudioTab.ARTIFACTS },
-                                modifier = contentModifier
-                            )
+                            StudioTab.BUILDS -> {
+                                val existingProjectIds = remember(projectsState) {
+                                    (projectsState as? UiState.Success)?.data?.map { it.id }?.toSet().orEmpty()
+                                }
+                                BuildsScreen(
+                                    buildsState = buildsState,
+                                    existingProjectIds = existingProjectIds,
+                                    onCancelBuild = { job -> viewModel.cancelBuild(job) },
+                                    onOpenProjectForFix = { projectId ->
+                                        viewModel.selectProject(projectId)
+                                        currentTab = StudioTab.PROJECTS
+                                    },
+                                    onViewArtifacts = { currentTab = StudioTab.ARTIFACTS },
+                                    modifier = contentModifier
+                                )
+                            }
 
                             StudioTab.ARTIFACTS -> ArtifactsScreen(
                                 buildsState = buildsState,

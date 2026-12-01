@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import com.example.ui.theme.StudioOutline
 @Composable
 fun BuildsScreen(
     buildsState: UiState<List<BuildJob>>,
+    existingProjectIds: Set<String>,
     onCancelBuild: (BuildJob) -> Unit,
     onOpenProjectForFix: (String) -> Unit,
     onViewArtifacts: () -> Unit,
@@ -113,6 +115,7 @@ fun BuildsScreen(
                     items(buildsState.data, key = { it.id }) { job ->
                         BuildJobCard(
                             job = job,
+                            projectExists = job.projectId in existingProjectIds,
                             onCancel = { onCancelBuild(job) },
                             onOpenFix = { onOpenProjectForFix(job.projectId) },
                             onViewArtifacts = onViewArtifacts
@@ -127,11 +130,17 @@ fun BuildsScreen(
 @Composable
 private fun BuildJobCard(
     job: BuildJob,
+    projectExists: Boolean,
     onCancel: () -> Unit,
     onOpenFix: () -> Unit,
     onViewArtifacts: () -> Unit
 ) {
-    var expandedLogs by remember { mutableStateOf(!job.statusType.isTerminal || job.statusType == BuildStatus.FAILED) }
+    var expandedLogs by remember(job.id) { mutableStateOf(!job.statusType.isTerminal || job.statusType == BuildStatus.FAILED) }
+    LaunchedEffect(job.statusType) {
+        if (job.statusType == BuildStatus.FAILED) {
+            expandedLogs = true
+        }
+    }
 
     val stages = listOf(
         BuildStatus.QUEUED,
@@ -240,7 +249,7 @@ private fun BuildJobCard(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Cancel")
                         }
-                    } else if (job.statusType == BuildStatus.FAILED) {
+                    } else if (job.statusType == BuildStatus.FAILED && projectExists) {
                         OutlinedButton(onClick = onOpenFix) {
                             Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))

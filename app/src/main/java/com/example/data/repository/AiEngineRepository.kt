@@ -109,21 +109,23 @@ class AiEngineRepository {
             val response = withTimeout(60_000L) {
                 projectModel.generateContent(prompt)
             }
-            val jsonText = response.text ?: throw IllegalStateException("AI returned an empty response.")
+            val rawText = response.text?.trim() ?: throw IllegalStateException("AI returned an empty response.")
+            val jsonText = stripJsonFences(rawText)
             val root = JSONObject(jsonText)
-            val name = root.getString("name").trim().take(80).ifEmpty { "Generated App" }
+            val name = root.optString("name", "Generated App").trim().take(80).ifEmpty { "Generated App" }
             val description = root.optString("description", "AI-generated application").trim().take(500)
             val fw = ProjectFramework.fromRaw(root.optString("framework"))
-            val filesJson = root.getJSONArray("files")
-            val parsedFiles = mutableListOf<AiGeneratedFile>()
+            val filesJson = root.optJSONArray("files") ?: throw IllegalStateException("AI response missing files list.")
+            val dedupedFiles = linkedMapOf<String, AiGeneratedFile>()
             for (i in 0 until filesJson.length()) {
-                val obj = filesJson.getJSONObject(i)
-                val rawPath = obj.getString("path")
+                val obj = filesJson.optJSONObject(i) ?: continue
+                val rawPath = obj.optString("path", "")
                 val safePath = PathSecurityValidator.validateRelativePath(rawPath).getOrNull() ?: continue
                 val lang = obj.optString("language", "text").trim().take(40).ifEmpty { "text" }
                 val content = obj.optString("content", "")
-                parsedFiles.add(AiGeneratedFile(path = safePath, language = lang, content = content))
+                dedupedFiles[safePath] = AiGeneratedFile(path = safePath, language = lang, content = content)
             }
+            val parsedFiles = dedupedFiles.values.toList()
             if (parsedFiles.isEmpty()) {
                 throw IllegalStateException("AI did not return any valid project files.")
             }
@@ -154,7 +156,8 @@ class AiEngineRepository {
         userQuestion: String
     ): Result<AiDiagnosisResult> {
         return try {
-            val fileContext = files.take(12).joinToString("\n\n") { file ->
+            val prioritized = files.sortedBy { filePriority(it.path) }.take(12)
+            val fileContext = prioritized.joinToString("\n\n") { file ->
                 "--- FILE: ${file.path} (${file.language}) ---\n${file.content.take(4000)}"
             }
             val prompt = """
@@ -176,28 +179,30 @@ class AiEngineRepository {
             val response = withTimeout(60_000L) {
                 diagnosisModel.generateContent(prompt)
             }
-            val jsonText = response.text ?: throw IllegalStateException("AI returned an empty repair response.")
+            val rawText = response.text?.trim() ?: throw IllegalStateException("AI returned an empty repair response.")
+            val jsonText = stripJsonFences(rawText)
             val root = JSONObject(jsonText)
-            val diagnosis = root.getString("diagnosis").trim()
-            val rootCause = root.getString("rootCause").trim()
-            val patchesArray = root.getJSONArray("patches")
-            val patches = mutableListOf<AiFilePatch>()
-            for (i in 0 until patchesArray.length()) {
-                val obj = patchesArray.getJSONObject(i)
-                val safePath = PathSecurityValidator.validateRelativePath(obj.getString("path")).getOrNull() ?: continue
-                patches.add(
-                    AiFilePatch(
+            val diagnosis = root.optString("diagnosis", "Analysis complete.").trim().ifEmpty { "Analysis complete." }
+            val rootCause = root.optString("rootCause", "See diagnosis details.").trim().ifEmpty { "See diagnosis details." }
+            val patchesArray = root.optJSONArray("patches")
+            val dedupedPatches = linkedMapOf<String, AiFilePatch>()
+            if (patchesArray != null) {
+                for (i in 0 until patchesArray.length()) {
+                    val obj = patchesArray.optJSONObject(i) ?: continue
+                    val safePath = PathSecurityValidator.validateRelativePath(obj.optString("path", "")).getOrNull() ?: continue
+                    val updatedContent = obj.optString("updatedContent", "")
+                    dedupedPatches[safePath] = AiFilePatch(
                         path = safePath,
                         explanation = obj.optString("explanation", "Updated file"),
-                        updatedContent = obj.getString("updatedContent")
+                        updatedContent = updatedContent
                     )
-                )
+                }
             }
             Result.success(
                 AiDiagnosisResult(
                     diagnosis = diagnosis,
                     rootCause = rootCause,
-                    patches = patches
+                    patches = dedupedPatches.values.toList()
                 )
             )
         } catch (e: TimeoutCancellationException) {
@@ -208,6 +213,27 @@ class AiEngineRepository {
         } catch (e: Exception) {
             Log.e(TAG, "AI repair failed", e)
             Result.failure(e)
+        }
+    }
+
+    private fun stripJsonFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        return trimmed
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
+    private fun filePriority(path: String): Int {
+        val lower = path.lowercase()
+        return when {
+            lower == "index.html" || lower == "package.json" || lower == "pubspec.yaml" ||
+                lower == "app/build.gradle.kts" || lower == "build.gradle.kts" -> 0
+            lower.endsWith("androidmanifest.xml") || lower == "lib/main.dart" || lower == "styles.css" || lower == "app.js" -> 1
+            else -> 2
         }
     }
 

@@ -140,4 +140,66 @@ class AppGeniusLogicTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `local web bundler deduplicates paths and escapes manifest JSON safely`() = runBlocking {
+        val tempRoot = Files.createTempDirectory("appgenius_test_dedup").toFile()
+        try {
+            val orchestrator = BuildPipelineOrchestrator(tempRoot)
+            val webFiles = listOf(
+                ProjectFile(id = "1", path = "index.html", language = "html", content = "<html><body>Old</body></html>"),
+                ProjectFile(id = "2", path = "index.html", language = "html", content = "<html><body>New</body></html>")
+            )
+            val job = BuildJob(
+                id = "test_web_dedup",
+                userId = "u1",
+                projectId = "p1",
+                projectName = "Demo \"Quoted\"\nApp",
+                framework = ProjectFramework.HTML_CSS_JS.name,
+                target = BuildTarget.WEB.name,
+                idempotencyKey = "idem_dedup_001"
+            )
+            val outcome = orchestrator.executeBuild(job, webFiles, WorkerSettings()) { _, _, _ -> }
+            assertEquals(BuildStatus.COMPLETED, outcome.finalStatus)
+
+            val manifestFile = ZipInputStream(File(outcome.artifactLocalPath).inputStream()).use { zis ->
+                var manifestText = ""
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (entry.name == "build-manifest.json") {
+                        manifestText = zis.bufferedReader().readText()
+                    }
+                    entry = zis.nextEntry
+                }
+                manifestText
+            }
+            assertTrue(manifestFile.contains("\"fileCount\": 1"))
+            assertTrue(manifestFile.contains("\\\"Quoted\\\"\\nApp"))
+
+            val healthResult = orchestrator.checkWorkerHealth(WorkerSettings(workerBaseUrl = "ftp://invalid"))
+            assertTrue(healthResult.isFailure)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `flutter and react adapters validate expected project entrypoints`() {
+        val flutterFiles = listOf(
+            ProjectFile(id = "1", path = "pubspec.yaml", language = "yaml", content = "name: demo"),
+            ProjectFile(id = "2", path = "lib/main.dart", language = "dart", content = "void main() {}")
+        )
+        assertEquals(ProjectFramework.FLUTTER, ProjectAdapterEngine.detectFramework(flutterFiles))
+        assertTrue(ProjectAdapterEngine.validateForBuild(ProjectFramework.FLUTTER, BuildTarget.APK, flutterFiles).isValidForTarget)
+        assertTrue(ProjectAdapterEngine.validateForBuild(ProjectFramework.FLUTTER, BuildTarget.AAB, flutterFiles).isValidForTarget)
+        assertTrue(ProjectAdapterEngine.validateForBuild(ProjectFramework.FLUTTER, BuildTarget.WEB, flutterFiles).isValidForTarget)
+
+        val reactFiles = listOf(
+            ProjectFile(id = "1", path = "package.json", language = "json", content = """{"dependencies":{"react":"18.3.1"}}"""),
+            ProjectFile(id = "2", path = "index.html", language = "html", content = "<html></html>")
+        )
+        assertEquals(ProjectFramework.REACT, ProjectAdapterEngine.detectFramework(reactFiles))
+        assertTrue(ProjectAdapterEngine.validateForBuild(ProjectFramework.REACT, BuildTarget.WEB, reactFiles).isValidForTarget)
+        assertFalse(ProjectAdapterEngine.validateForBuild(ProjectFramework.REACT, BuildTarget.APK, reactFiles).isValidForTarget)
+    }
 }

@@ -119,7 +119,7 @@ fun CreateProjectSheet(
                 quickPrompts.forEach { idea ->
                     SuggestionChip(
                         onClick = { prompt = idea },
-                        label = { Text(idea.take(32) + "...") }
+                        label = { Text(if (idea.length > 32) idea.take(32) + "..." else idea) }
                     )
                 }
             }

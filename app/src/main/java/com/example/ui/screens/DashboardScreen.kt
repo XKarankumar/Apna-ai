@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -69,6 +71,7 @@ fun DashboardScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf<ProjectFramework?>(null) }
+    var projectPendingDelete by remember { mutableStateOf<AppProject?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -263,12 +266,39 @@ fun DashboardScreen(
                         ProjectCard(
                             project = project,
                             onOpen = { onOpenProject(project) },
-                            onDelete = { onDeleteProject(project) }
+                            onDelete = { projectPendingDelete = project }
                         )
                     }
                 }
             }
         }
+    }
+
+    val pendingDelete = projectPendingDelete
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = { projectPendingDelete = null },
+            title = { Text("Delete Project?") },
+            text = {
+                Text("Delete '${pendingDelete.name}' and all its source files and checkpoints? Your build history will remain.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteProject(pendingDelete)
+                        projectPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

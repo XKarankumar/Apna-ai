@@ -10,34 +10,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,10 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.AiDiagnosisResult
 import com.example.data.model.AppProject
 import com.example.data.model.BuildTarget
 import com.example.data.model.ProjectCheckpoint
@@ -66,13 +57,15 @@ import com.example.ui.AiActionState
 import com.example.ui.UiState
 import com.example.ui.components.FrameworkBadge
 import com.example.ui.theme.CoralError
-import com.example.ui.theme.CoralErrorContainer
 import com.example.ui.theme.ElectricCyan
-import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioOutline
 
-@OptIn(ExperimentalMaterial3Api::class)
+private sealed interface PendingNavigationAction {
+    data object BackToDashboard : PendingNavigationAction
+    data class SwitchFile(val file: ProjectFile) : PendingNavigationAction
+}
+
 @Composable
 fun WorkspaceScreen(
     project: AppProject,
@@ -82,29 +75,64 @@ fun WorkspaceScreen(
     aiRepairState: AiActionState,
     latestBuildLogs: String,
     onBack: () -> Unit,
-    onSaveFile: (fileId: String?, path: String, language: String, content: String) -> Unit,
+    onSaveFile: (fileId: String?, path: String, language: String, content: String, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteFile: (fileId: String, path: String) -> Unit,
     onCreateCheckpoint: (label: String, files: List<ProjectFile>) -> Unit,
     onRollbackCheckpoint: (ProjectCheckpoint, List<ProjectFile>) -> Unit,
     onDiagnoseWithAi: (List<ProjectFile>, String, String) -> Unit,
-    onApplyAiPatches: (List<ProjectFile>, com.example.data.model.AiDiagnosisResult) -> Unit,
+    onApplyAiPatches: (List<ProjectFile>, AiDiagnosisResult) -> Unit,
     onResetAiRepair: () -> Unit,
     onTriggerBuild: (BuildTarget, List<ProjectFile>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BackHandler { onBack() }
-
     val files = (filesState as? UiState.Success)?.data.orEmpty()
-    var activeFileId by remember { mutableStateOf<String?>(null) }
-    var editorContent by remember { mutableStateOf("") }
-    var hasUnsavedChanges by remember { mutableStateOf(false) }
+    var activeFileId by remember(project.id) { mutableStateOf<String?>(null) }
+    var pendingNewFilePath by remember(project.id) { mutableStateOf<String?>(null) }
+    var editorContent by remember(project.id) { mutableStateOf("") }
+    var hasUnsavedChanges by remember(project.id) { mutableStateOf(false) }
+    var isSaving by remember(project.id) { mutableStateOf(false) }
 
-    var showAddFileDialog by remember { mutableStateOf(false) }
-    var showBuildSheet by remember { mutableStateOf(false) }
-    var showCheckpointsSheet by remember { mutableStateOf(false) }
-    var showAiRepairSheet by remember { mutableStateOf(false) }
+    var pendingNavAction by remember(project.id) { mutableStateOf<PendingNavigationAction?>(null) }
+    var filePendingDelete by remember(project.id) { mutableStateOf<ProjectFile?>(null) }
+
+    var showAddFileDialog by remember(project.id) { mutableStateOf(false) }
+    var showBuildSheet by remember(project.id) { mutableStateOf(false) }
+    var showCheckpointsSheet by remember(project.id) { mutableStateOf(false) }
+    var showAiRepairSheet by remember(project.id) { mutableStateOf(false) }
 
     val activeFile = files.firstOrNull { it.id == activeFileId } ?: files.firstOrNull()
+
+    fun effectiveFiles(): List<ProjectFile> {
+        val current = activeFile
+        return if (current != null && hasUnsavedChanges) {
+            files.map { if (it.id == current.id) it.copy(content = editorContent) else it }
+        } else {
+            files
+        }
+    }
+
+    fun requestBack() {
+        if (hasUnsavedChanges) {
+            pendingNavAction = PendingNavigationAction.BackToDashboard
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler { requestBack() }
+
+    LaunchedEffect(files) {
+        val targetPath = pendingNewFilePath
+        if (targetPath != null) {
+            val created = files.firstOrNull { it.path == targetPath }
+            if (created != null) {
+                activeFileId = created.id
+                editorContent = created.content
+                hasUnsavedChanges = false
+                pendingNewFilePath = null
+            }
+        }
+    }
 
     LaunchedEffect(activeFile?.id, activeFile?.content) {
         if (activeFile != null && !hasUnsavedChanges) {
@@ -129,7 +157,7 @@ fun WorkspaceScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = { requestBack() },
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("workspace_back_button")
@@ -212,9 +240,15 @@ fun WorkspaceScreen(
                     FilterChip(
                         selected = activeFile?.id == file.id,
                         onClick = {
-                            activeFileId = file.id
-                            editorContent = file.content
-                            hasUnsavedChanges = false
+                            if (activeFile?.id != file.id) {
+                                if (hasUnsavedChanges) {
+                                    pendingNavAction = PendingNavigationAction.SwitchFile(file)
+                                } else {
+                                    activeFileId = file.id
+                                    editorContent = file.content
+                                    hasUnsavedChanges = false
+                                }
+                            }
                         },
                         label = { Text(file.path) }
                     )
@@ -250,14 +284,14 @@ fun WorkspaceScreen(
                 Text(
                     text = "${activeFile.path}${if (hasUnsavedChanges) " • modified" else ""}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (hasUnsavedChanges) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (hasUnsavedChanges) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(
-                        onClick = {
-                            onDeleteFile(activeFile.id, activeFile.path)
-                            hasUnsavedChanges = false
-                        },
+                        onClick = { filePendingDelete = activeFile },
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -268,17 +302,20 @@ fun WorkspaceScreen(
                     }
                     Button(
                         onClick = {
-                            onSaveFile(activeFile.id, activeFile.path, activeFile.language, editorContent)
-                            hasUnsavedChanges = false
+                            isSaving = true
+                            onSaveFile(activeFile.id, activeFile.path, activeFile.language, editorContent) { ok ->
+                                isSaving = false
+                                if (ok) hasUnsavedChanges = false
+                            }
                         },
-                        enabled = hasUnsavedChanges,
+                        enabled = hasUnsavedChanges && !isSaving,
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("save_file_button")
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save")
+                        Text(if (isSaving) "Saving..." else "Save")
                     }
                 }
             }
@@ -339,315 +376,129 @@ fun WorkspaceScreen(
     }
 
     if (showAddFileDialog) {
-        var newPath by remember { mutableStateOf("") }
-        var newLang by remember { mutableStateOf("html") }
-        AlertDialog(
-            onDismissRequest = { showAddFileDialog = false },
-            title = { Text("Add Source File") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = newPath,
-                        onValueChange = { newPath = it },
-                        label = { Text("Relative Path (e.g., utils.js)") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = newLang,
-                        onValueChange = { newLang = it },
-                        label = { Text("Language (html, css, javascript, kotlin, dart)") },
-                        singleLine = true
-                    )
+        AddSourceFileDialog(
+            existingPaths = files.map { it.path }.toSet(),
+            onDismiss = { showAddFileDialog = false },
+            onCreateFile = { safePath, lang ->
+                pendingNewFilePath = safePath
+                onSaveFile(null, safePath, lang, "// Created in AppGenius AI\n") { ok ->
+                    if (!ok) pendingNewFilePath = null
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (newPath.isNotBlank()) {
-                            onSaveFile(null, newPath.trim(), newLang.trim().ifEmpty { "text" }, "// Created in AppGenius AI\n")
-                            showAddFileDialog = false
-                        }
-                    }
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddFileDialog = false }) { Text("Cancel") }
+                showAddFileDialog = false
             }
         )
     }
 
     if (showBuildSheet) {
-        ModalBottomSheet(onDismissRequest = { showBuildSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Select Build Target",
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    text = "Free Plan includes Android APK, Android AAB, and Web builds. Failed or cancelled builds never deduct quota.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                BuildTargetOptionCard(
-                    title = "Web Build (.zip)",
-                    subtitle = "Remaining quota: ${quotaSummary.remainingFor(BuildTarget.WEB)} / ${quotaSummary.limitFor(BuildTarget.WEB)}",
-                    icon = Icons.Default.Language,
-                    accent = ElectricCyan,
-                    enabled = quotaSummary.remainingFor(BuildTarget.WEB) > 0L,
-                    testTag = "trigger_web_build_button",
-                    onClick = {
-                        showBuildSheet = false
-                        onTriggerBuild(BuildTarget.WEB, files)
+        BuildTargetSheet(
+            quotaSummary = quotaSummary,
+            onDismiss = { showBuildSheet = false },
+            onSelectTarget = { target ->
+                val filesForBuild = effectiveFiles()
+                val current = activeFile
+                if (current != null && hasUnsavedChanges) {
+                    onSaveFile(current.id, current.path, current.language, editorContent) { ok ->
+                        if (ok) hasUnsavedChanges = false
                     }
-                )
-                BuildTargetOptionCard(
-                    title = "Android APK (.apk)",
-                    subtitle = "Remaining quota: ${quotaSummary.remainingFor(BuildTarget.APK)} / ${quotaSummary.limitFor(BuildTarget.APK)}",
-                    icon = Icons.Default.Android,
-                    accent = EmeraldSuccess,
-                    enabled = quotaSummary.remainingFor(BuildTarget.APK) > 0L,
-                    testTag = "trigger_apk_build_button",
-                    onClick = {
-                        showBuildSheet = false
-                        onTriggerBuild(BuildTarget.APK, files)
-                    }
-                )
-                BuildTargetOptionCard(
-                    title = "Android App Bundle (.aab)",
-                    subtitle = "Remaining quota: ${quotaSummary.remainingFor(BuildTarget.AAB)} / ${quotaSummary.limitFor(BuildTarget.AAB)}",
-                    icon = Icons.Default.Android,
-                    accent = EmeraldSuccess,
-                    enabled = quotaSummary.remainingFor(BuildTarget.AAB) > 0L,
-                    testTag = "trigger_aab_build_button",
-                    onClick = {
-                        showBuildSheet = false
-                        onTriggerBuild(BuildTarget.AAB, files)
-                    }
-                )
+                }
+                showBuildSheet = false
+                onTriggerBuild(target, filesForBuild)
             }
-        }
+        )
     }
 
     if (showCheckpointsSheet) {
-        var cpLabel by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { showCheckpointsSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Checkpoints & Rollback", style = MaterialTheme.typography.headlineSmall)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = cpLabel,
-                        onValueChange = { cpLabel = it },
-                        label = { Text("Checkpoint label") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            onCreateCheckpoint(cpLabel, files)
-                            cpLabel = ""
-                        },
-                        modifier = Modifier.height(52.dp)
-                    ) { Text("Save") }
-                }
-                HorizontalDivider(color = StudioOutline)
-                if (checkpoints.isEmpty()) {
-                    Text(
-                        text = "No checkpoints yet. Automatic checkpoints are also created before AI patches.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    checkpoints.forEach { cp ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, StudioOutline)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(cp.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "${cp.reasonType.label} • ${cp.files.size} files",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        onRollbackCheckpoint(cp, files)
-                                        hasUnsavedChanges = false
-                                        showCheckpointsSheet = false
-                                    }
-                                ) {
-                                    Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Restore")
-                                }
-                            }
-                        }
-                    }
-                }
+        CheckpointsSheet(
+            checkpoints = checkpoints,
+            onDismiss = { showCheckpointsSheet = false },
+            onCreateCheckpoint = { label -> onCreateCheckpoint(label, effectiveFiles()) },
+            onRollbackCheckpoint = { cp ->
+                onRollbackCheckpoint(cp, files)
+                hasUnsavedChanges = false
+                showCheckpointsSheet = false
             }
-        }
+        )
     }
 
     if (showAiRepairSheet) {
-        var question by remember { mutableStateOf("Fix build/validation issues and improve code quality.") }
-        ModalBottomSheet(onDismissRequest = { showAiRepairSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("AI Error Diagnosis & Repair", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    text = "Applying AI patches automatically creates a rollback checkpoint first.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = question,
-                    onValueChange = { question = it },
-                    label = { Text("What should AI diagnose or fix?") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
+        AiRepairSheet(
+            files = effectiveFiles(),
+            aiRepairState = aiRepairState,
+            onDismiss = { showAiRepairSheet = false },
+            onDiagnose = { question -> onDiagnoseWithAi(effectiveFiles(), latestBuildLogs, question) },
+            onApplyPatches = { res ->
+                hasUnsavedChanges = false
+                onApplyAiPatches(files, res)
+            }
+        )
+    }
+
+    val pendingAction = pendingNavAction
+    if (pendingAction != null) {
+        AlertDialog(
+            onDismissRequest = { pendingNavAction = null },
+            title = { Text("Unsaved Changes") },
+            text = { Text("Save edits to '${activeFile?.path.orEmpty()}' before leaving?") },
+            confirmButton = {
                 Button(
-                    onClick = { onDiagnoseWithAi(files, latestBuildLogs, question) },
-                    enabled = aiRepairState !is AiActionState.Loading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("run_ai_diagnosis_button")
-                ) {
-                    if (aiRepairState is AiActionState.Loading) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Analyzing code & logs...")
-                    } else {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Analyze & Generate Patches")
-                    }
-                }
-
-                when (aiRepairState) {
-                    is AiActionState.Error -> {
-                        Surface(color = CoralErrorContainer, shape = MaterialTheme.shapes.medium) {
-                            Text(
-                                aiRepairState.message,
-                                color = CoralError,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                    onClick = {
+                        val current = activeFile
+                        if (current != null) {
+                            onSaveFile(current.id, current.path, current.language, editorContent) { ok ->
+                                if (ok) hasUnsavedChanges = false
+                            }
                         }
-                    }
-
-                    is AiActionState.SuccessMessage -> {
-                        Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.medium) {
-                            Text(
-                                aiRepairState.message,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    is AiActionState.DiagnosisReady -> {
-                        val res = aiRepairState.result
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, StudioOutline)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Root Cause: ${res.rootCause}", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
-                                Text(res.diagnosis, style = MaterialTheme.typography.bodySmall)
-                                res.patches.forEach { patch ->
-                                    Text("• ${patch.path}: ${patch.explanation}", style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (res.patches.isNotEmpty()) {
-                                    Button(
-                                        onClick = {
-                                            hasUnsavedChanges = false
-                                            onApplyAiPatches(files, res)
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("apply_ai_patches_button")
-                                    ) {
-                                        Text("Checkpoint & Apply ${res.patches.size} Patch(es)")
-                                    }
-                                }
+                        hasUnsavedChanges = false
+                        pendingNavAction = null
+                        when (pendingAction) {
+                            PendingNavigationAction.BackToDashboard -> onBack()
+                            is PendingNavigationAction.SwitchFile -> {
+                                activeFileId = pendingAction.file.id
+                                editorContent = pendingAction.file.content
                             }
                         }
                     }
-
-                    else -> Unit
-                }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        hasUnsavedChanges = false
+                        pendingNavAction = null
+                        when (pendingAction) {
+                            PendingNavigationAction.BackToDashboard -> onBack()
+                            is PendingNavigationAction.SwitchFile -> {
+                                activeFileId = pendingAction.file.id
+                                editorContent = pendingAction.file.content
+                            }
+                        }
+                    }
+                ) { Text("Discard") }
             }
-        }
+        )
     }
-}
 
-@Composable
-private fun BuildTargetOptionCard(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    accent: androidx.compose.ui.graphics.Color,
-    enabled: Boolean,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = { if (enabled) onClick() },
-        enabled = enabled,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, if (enabled) accent.copy(alpha = 0.45f) else StudioOutline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = null, tint = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val deleteTarget = filePendingDelete
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { filePendingDelete = null },
+            title = { Text("Delete File?") },
+            text = { Text("Remove '${deleteTarget.path}' from this project?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteFile(deleteTarget.id, deleteTarget.path)
+                        if (activeFileId == deleteTarget.id) {
+                            activeFileId = null
+                            hasUnsavedChanges = false
+                        }
+                        filePendingDelete = null
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { filePendingDelete = null }) { Text("Cancel") }
             }
-        }
+        )
     }
 }
