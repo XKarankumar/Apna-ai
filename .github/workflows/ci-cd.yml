@@ -97,19 +97,72 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools'
+
+      - name: Configure Android SDK paths, licenses, and required components
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$SDK_ROOT" ]]; then
+            echo "ERROR: Android SDK root not found at '$SDK_ROOT'"
+            exit 1
+          fi
+
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+
+          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+          if [[ -z "$SDKMANAGER_BIN" || ! -x "$SDKMANAGER_BIN" ]]; then
+            echo "ERROR: sdkmanager not found under '$SDK_ROOT/cmdline-tools'"
+            exit 1
+          fi
+
+          {
+            echo "$(dirname "$SDKMANAGER_BIN")"
+            echo "$SDK_ROOT/platform-tools"
+            echo "$SDK_ROOT/build-tools/36.0.0"
+          } >> "$GITHUB_PATH"
+
+          set +o pipefail
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          set -o pipefail
+
+          "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "build-tools;36.0.0" \
+            "platforms;android-36" \
+            "platforms;android-36.1"
+
+          echo "Installed Android SDK components under $SDK_ROOT:"
+          "$SDKMANAGER_BIN" --sdk_root="$SDK_ROOT" --list_installed
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ needs.detect-project.outputs.gradle_version }}
+
+      - name: Verify Java and Gradle toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          gradle --version
 
       - name: Prepare CI signing & environment files
         shell: bash
@@ -120,7 +173,7 @@ jobs:
           set -euo pipefail
 
           if [[ ! -f "debug.keystore" && -f "debug.keystore.base64" ]]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
           fi
 
@@ -130,7 +183,7 @@ jobs:
           fi
 
           if [[ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
             echo "Decoded app/google-services.json from secret"
           fi
 
@@ -157,10 +210,12 @@ jobs:
 
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${STORE_PASSWORD:-}" && -n "${KEY_PASSWORD:-}" ]]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            trap 'rm -f "${KEYSTORE_FILE:-}"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
             export KEYSTORE_PATH="$KEYSTORE_FILE"
             gradle :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
             rm -f "$KEYSTORE_FILE"
+            trap - EXIT
             echo "release_built=true" >> "$GITHUB_OUTPUT"
           else
             echo "release_built=false" >> "$GITHUB_OUTPUT"
@@ -250,11 +305,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (for Firestore Emulator)
+      - name: Set up JDK 21 (for Firestore Emulator)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
