@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">AppGenius AI</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="hero_banner_desc">AppGenius AI developer studio abstract blueprint</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "AppGenius AI",
+  "description": "AI-powered application creation platform with real project generation, file editing, AI error diagnosis & repair, build pipelines for Android APK, AAB, and Web targets, and configurable Free and Premium build quotas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

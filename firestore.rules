@@ -1,0 +1,377 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'amkarankumar46@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidPlan(plan) {
+      return plan in ['FREE', 'PREMIUM'];
+    }
+
+    function isValidFramework(fw) {
+      return fw in ['HTML_CSS_JS', 'ANDROID_GRADLE', 'FLUTTER', 'REACT', 'UNSUPPORTED'];
+    }
+
+    function isValidTarget(target) {
+      return target in ['APK', 'AAB', 'WEB'];
+    }
+
+    function isValidBuildStatus(status) {
+      return status in [
+        'NONE', 'QUEUED', 'PREPARING', 'INSTALLING_DEPENDENCIES',
+        'COMPILING', 'TESTING', 'VALIDATING', 'UPLOADING_ARTIFACT',
+        'COMPLETED', 'FAILED', 'CANCELLED'
+      ];
+    }
+
+    function isTerminalBuildStatus(status) {
+      return status in ['COMPLETED', 'FAILED', 'CANCELLED'];
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             isValidPlan(data.plan) &&
+             data.billingMonth is string && data.billingMonth.size() >= 7 && data.billingMonth.size() <= 10 &&
+             data.apkBuildsUsed is int && data.apkBuildsUsed >= 0 && data.apkBuildsUsed <= 100000 &&
+             data.aabBuildsUsed is int && data.aabBuildsUsed >= 0 && data.aabBuildsUsed <= 100000 &&
+             data.webBuildsUsed is int && data.webBuildsUsed >= 0 && data.webBuildsUsed <= 100000 &&
+             data.aiRequestsUsed is int && data.aiRequestsUsed >= 0 && data.aiRequestsUsed <= 1000000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPlanConfig(data) {
+      return data.freeApkQuota is int && data.freeApkQuota >= 1 && data.freeApkQuota <= 1000 &&
+             data.freeAabQuota is int && data.freeAabQuota >= 1 && data.freeAabQuota <= 1000 &&
+             data.freeWebQuota is int && data.freeWebQuota >= 1 && data.freeWebQuota <= 1000 &&
+             data.freeAiQuota is int && data.freeAiQuota >= 1 && data.freeAiQuota <= 10000 &&
+             data.premiumApkQuota is int && data.premiumApkQuota >= 1 && data.premiumApkQuota <= 10000 &&
+             data.premiumAabQuota is int && data.premiumAabQuota >= 1 && data.premiumAabQuota <= 10000 &&
+             data.premiumWebQuota is int && data.premiumWebQuota >= 1 && data.premiumWebQuota <= 10000 &&
+             data.premiumAiQuota is int && data.premiumAiQuota >= 1 && data.premiumAiQuota <= 100000 &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.prompt is string && data.prompt.size() <= 4000 &&
+             isValidFramework(data.framework) &&
+             data.fileCount is int && data.fileCount >= 0 && data.fileCount <= 200 &&
+             isValidBuildStatus(data.lastBuildStatus) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProjectFile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.projectId is string && isValidId(data.projectId) &&
+             data.path is string && data.path.size() >= 1 && data.path.size() <= 260 &&
+             !data.path.matches('^/.*') &&
+             !data.path.matches('.*\\.\\..*') &&
+             data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+             data.content is string && data.content.size() <= 200000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCheckpoint(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.projectId is string && isValidId(data.projectId) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.reason in ['PRE_AI_REPAIR', 'PRE_AI_EDIT', 'MANUAL'] &&
+             data.files is list && data.files.size() <= 50 &&
+             (data.files.size() == 0 || data.files[0] is map) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidBuildJob(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.projectId is string && isValidId(data.projectId) &&
+             data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 80 &&
+             isValidFramework(data.framework) &&
+             isValidTarget(data.target) &&
+             isValidBuildStatus(data.status) &&
+             data.status != 'NONE' &&
+             data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 64 &&
+             data.workerMode in ['LOCAL_WEB_BUNDLER', 'REMOTE_WORKER'] &&
+             data.logs is string && data.logs.size() <= 100000 &&
+             (!('errorSummary' in data) || (data.errorSummary is string && data.errorSummary.size() <= 2000)) &&
+             (!('artifactName' in data) || (data.artifactName is string && data.artifactName.size() <= 160)) &&
+             (!('artifactLocalPath' in data) || (data.artifactLocalPath is string && data.artifactLocalPath.size() <= 400)) &&
+             (!('artifactDownloadUrl' in data) || (data.artifactDownloadUrl is string && data.artifactDownloadUrl.size() <= 500)) &&
+             (!('artifactSha256' in data) || (data.artifactSha256 is string && data.artifactSha256.size() <= 128)) &&
+             data.artifactSizeBytes is int && data.artifactSizeBytes >= 0 &&
+             data.quotaDeducted is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+             data.detail is string && data.detail.size() <= 500 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    match /plan_configs/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               isValidId(configId) &&
+                               isValidPlanConfig(incoming()) &&
+                               incoming().keys().hasAll([
+                                 'freeApkQuota', 'freeAabQuota', 'freeWebQuota', 'freeAiQuota',
+                                 'premiumApkQuota', 'premiumAabQuota', 'premiumWebQuota', 'premiumAiQuota',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'freeApkQuota', 'freeAabQuota', 'freeWebQuota', 'freeAiQuota',
+                                 'premiumApkQuota', 'premiumAabQuota', 'premiumWebQuota', 'premiumAiQuota',
+                                 'updatedBy', 'updatedAt'
+                               ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().plan == 'FREE' &&
+                       incoming().apkBuildsUsed == 0 &&
+                       incoming().aabBuildsUsed == 0 &&
+                       incoming().webBuildsUsed == 0 &&
+                       incoming().aiRequestsUsed == 0 &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'plan', 'billingMonth',
+                         'apkBuildsUsed', 'aabBuildsUsed', 'webBuildsUsed', 'aiRequestsUsed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'plan', 'billingMonth',
+                         'apkBuildsUsed', 'aabBuildsUsed', 'webBuildsUsed', 'aiRequestsUsed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserAccount(incoming());
+
+      allow update: if isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().plan == existing().plan &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'email', 'billingMonth',
+                             'apkBuildsUsed', 'aabBuildsUsed', 'webBuildsUsed', 'aiRequestsUsed',
+                             'updatedAt'
+                           ]) &&
+                           (
+                             incoming().billingMonth != existing().billingMonth ||
+                             (
+                               incoming().apkBuildsUsed >= existing().apkBuildsUsed &&
+                               incoming().aabBuildsUsed >= existing().aabBuildsUsed &&
+                               incoming().webBuildsUsed >= existing().webBuildsUsed &&
+                               incoming().aiRequestsUsed >= existing().aiRequestsUsed
+                             )
+                           )
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'description', 'prompt',
+                           'framework', 'fileCount', 'lastBuildStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'description', 'prompt',
+                           'framework', 'fileCount', 'lastBuildStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidProject(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidProject(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'description', 'framework', 'fileCount',
+                           'lastBuildStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+
+        match /files/{fileId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(fileId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(fileId) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().projectId == projectId &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'path', 'language',
+                             'content', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'path', 'language',
+                             'content', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidProjectFile(incoming()) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(fileId) &&
+                           isValidProjectFile(incoming()) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'path', 'language', 'content', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(fileId);
+        }
+
+        match /checkpoints/{checkpointId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(checkpointId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(checkpointId) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().projectId == projectId &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'label', 'reason', 'files', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'label', 'reason', 'files', 'createdAt'
+                           ]) &&
+                           isValidCheckpoint(incoming()) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(checkpointId);
+        }
+      }
+
+      match /builds/{buildId} {
+        allow get: if isOwner(userId) && isValidId(buildId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(buildId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().quotaDeducted == false &&
+                         incoming().keys().hasAll([
+                           'userId', 'projectId', 'projectName', 'framework',
+                           'target', 'status', 'idempotencyKey', 'workerMode',
+                           'logs', 'artifactSizeBytes', 'quotaDeducted',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'projectId', 'projectName', 'framework',
+                           'target', 'status', 'idempotencyKey', 'workerMode',
+                           'logs', 'errorSummary', 'artifactName', 'artifactLocalPath',
+                           'artifactDownloadUrl', 'artifactSha256', 'artifactSizeBytes',
+                           'quotaDeducted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidBuildJob(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(buildId) &&
+                         isValidBuildJob(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().target == existing().target &&
+                         incoming().idempotencyKey == existing().idempotencyKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         !isTerminalBuildStatus(existing().status) &&
+                         (incoming().quotaDeducted == false || incoming().status == 'COMPLETED') &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'workerMode', 'logs', 'errorSummary',
+                           'artifactName', 'artifactLocalPath', 'artifactDownloadUrl',
+                           'artifactSha256', 'artifactSizeBytes', 'quotaDeducted',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(buildId);
+      }
+
+      match /audit_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'action', 'detail', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'action', 'detail', 'createdAt']) &&
+                         isValidAuditLog(incoming());
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

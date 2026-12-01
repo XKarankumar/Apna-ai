@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account, subscription tier, and monthly build/AI quota counters.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (owner-isolated PII)." },
+        "plan": { "type": "string", "enum": ["FREE", "PREMIUM"], "description": "Subscription tier." },
+        "billingMonth": { "type": "string", "description": "Current YYYY-MM billing month." },
+        "apkBuildsUsed": { "type": "integer", "description": "Successful APK builds used this billing month." },
+        "aabBuildsUsed": { "type": "integer", "description": "Successful AAB builds used this billing month." },
+        "webBuildsUsed": { "type": "integer", "description": "Successful Web builds used this billing month." },
+        "aiRequestsUsed": { "type": "integer", "description": "AI generation and repair requests used this billing month." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "plan", "billingMonth", "apkBuildsUsed", "aabBuildsUsed", "webBuildsUsed", "aiRequestsUsed", "createdAt", "updatedAt"]
+    },
+    "PlanConfig": {
+      "title": "PlanConfig",
+      "description": "Backend-configurable monthly build and AI quotas for Free and Premium plans.",
+      "type": "object",
+      "properties": {
+        "freeApkQuota": { "type": "integer" },
+        "freeAabQuota": { "type": "integer" },
+        "freeWebQuota": { "type": "integer" },
+        "freeAiQuota": { "type": "integer" },
+        "premiumApkQuota": { "type": "integer" },
+        "premiumAabQuota": { "type": "integer" },
+        "premiumWebQuota": { "type": "integer" },
+        "premiumAiQuota": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["freeApkQuota", "freeAabQuota", "freeWebQuota", "freeAiQuota", "premiumApkQuota", "premiumAabQuota", "premiumWebQuota", "premiumAiQuota", "updatedAt"]
+    },
+    "AppProject": {
+      "title": "AppProject",
+      "description": "AI-generated or user-managed application project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "prompt": { "type": "string" },
+        "framework": { "type": "string", "enum": ["HTML_CSS_JS", "ANDROID_GRADLE", "FLUTTER", "REACT", "UNSUPPORTED"] },
+        "fileCount": { "type": "integer" },
+        "lastBuildStatus": { "type": "string", "enum": ["NONE", "QUEUED", "PREPARING", "INSTALLING_DEPENDENCIES", "COMPILING", "TESTING", "VALIDATING", "UPLOADING_ARTIFACT", "COMPLETED", "FAILED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "description", "prompt", "framework", "fileCount", "lastBuildStatus", "createdAt", "updatedAt"]
+    },
+    "ProjectFile": {
+      "title": "ProjectFile",
+      "description": "Individual source code file inside an application project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "path": { "type": "string" },
+        "language": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "path", "language", "content", "createdAt", "updatedAt"]
+    },
+    "ProjectCheckpoint": {
+      "title": "ProjectCheckpoint",
+      "description": "Immutable backup snapshot of project files prior to AI modification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "label": { "type": "string" },
+        "reason": { "type": "string", "enum": ["PRE_AI_REPAIR", "PRE_AI_EDIT", "MANUAL"] },
+        "files": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "label", "reason", "files", "createdAt"]
+    },
+    "BuildJob": {
+      "title": "BuildJob",
+      "description": "Build execution record with real pipeline state, logs, artifact validation, and quota state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "projectName": { "type": "string" },
+        "framework": { "type": "string", "enum": ["HTML_CSS_JS", "ANDROID_GRADLE", "FLUTTER", "REACT", "UNSUPPORTED"] },
+        "target": { "type": "string", "enum": ["APK", "AAB", "WEB"] },
+        "status": { "type": "string", "enum": ["QUEUED", "PREPARING", "INSTALLING_DEPENDENCIES", "COMPILING", "TESTING", "VALIDATING", "UPLOADING_ARTIFACT", "COMPLETED", "FAILED", "CANCELLED"] },
+        "idempotencyKey": { "type": "string" },
+        "workerMode": { "type": "string", "enum": ["LOCAL_WEB_BUNDLER", "REMOTE_WORKER"] },
+        "logs": { "type": "string" },
+        "errorSummary": { "type": "string" },
+        "artifactName": { "type": "string" },
+        "artifactLocalPath": { "type": "string" },
+        "artifactDownloadUrl": { "type": "string" },
+        "artifactSha256": { "type": "string" },
+        "artifactSizeBytes": { "type": "integer" },
+        "quotaDeducted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "projectName", "framework", "target", "status", "idempotencyKey", "workerMode", "logs", "artifactSizeBytes", "quotaDeducted", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable security and build audit event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "action": { "type": "string" },
+        "detail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "action", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account profile, plan tier, and monthly quota usage."
+    },
+    "/plan_configs/{configId}": {
+      "schema": { "$ref": "#/entities/PlanConfig" },
+      "description": "Configurable Free and Premium monthly build/AI quota limits."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/AppProject" },
+      "description": "Projects owned by the authenticated user."
+    },
+    "/users/{userId}/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/ProjectFile" },
+      "description": "Source files belonging to a project."
+    },
+    "/users/{userId}/projects/{projectId}/checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/ProjectCheckpoint" },
+      "description": "Pre-AI modification checkpoints for rollback."
+    },
+    "/users/{userId}/builds/{buildId}": {
+      "schema": { "$ref": "#/entities/BuildJob" },
+      "description": "Build pipeline jobs, logs, and validated artifacts."
+    },
+    "/users/{userId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable security and action audit log."
+    }
+  }
+}
